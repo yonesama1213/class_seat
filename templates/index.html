@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>ヨネザワ・システムPro - 完全版</title>
+    <style>
+        /* --- 基本デザイン --- */
+        body { font-family: sans-serif; background: #fdfdfd; padding: 20px; color: #444; }
+        .no-print { background: #e0f2f1; padding: 20px; border-radius: 12px; border: 1px solid #b2dfdb; margin-bottom: 20px; box-shadow: 0 4px 10px rgba(0,0,0,0.05); }
+        .setting-group { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 10px; }
+        .label { font-weight: bold; font-size: 0.85rem; color: #00695c; }
+        .btn { padding: 8px 16px; border-radius: 6px; border: none; font-weight: bold; cursor: pointer; color: white; background: #00897b; font-size: 0.85rem; text-decoration: none; }
+        .btn-update { background: #1976d2; }
+        .btn-random { background: #673ab7; }
+        .btn-reset { background: #ff9800; }
+        .btn-clear { background: #d32f2f; }
+        .btn-print { background: #388e3c; margin-left: auto; }
+
+        .teacher-desk { width: 180px; margin: 10px auto; background: #fff9c4; border: 3px solid #fbc02d; border-radius: 10px; text-align: center; padding: 10px; font-weight: bold; letter-spacing: 0.5em; }
+        .seat-map { width: 100%; border-collapse: separate; border-spacing: 8px; table-layout: fixed; }
+        .seat-map td { background: #e1f5fe; border: 2px solid #b3e5fc; border-radius: 10px; height: 90px; text-align: center; vertical-align: middle; position: relative; }
+        .seat-map td.is-empty { background: #f5f5f5; border: 2px dashed #ddd; color: #bbb; cursor: pointer; }
+        .seat-map td.drop-hover { background: #fff9c4 !important; border: 2px solid #fbc02d !important; }
+
+        .furigana { font-size: 0.6rem; color: #777; display: block; }
+        .name { font-size: 1.1rem; font-weight: bold; display: block; }
+        .number { font-size: 0.8rem; color: #00796b; font-weight: bold; }
+
+        .keep-container { margin-top: 30px; padding: 20px; background: #fff3e0; border: 3px dashed #ffb74d; border-radius: 12px; }
+        .keep-list { display: flex; flex-wrap: wrap; gap: 8px; }
+        .keep-item { background: white; border: 2px solid #ffb74d; border-radius: 6px; padding: 10px; width: 100px; text-align: center; cursor: grab; }
+
+        /* --- 印刷用自動リサイズ --- */
+        .print-only-container { display: none; }
+        @media print {
+            .no-print, .keep-container, .screen-view { display: none !important; }
+            .print-only-container { display: block !important; }
+            .print-page { height: 98vh; width: 100%; display: flex; flex-direction: column; page-break-after: always; }
+            body { padding: 0; margin: 0; background: white; }
+            .seat-map { flex-grow: 1; border-spacing: 4px; height: 100%; }
+            .seat-map td { border: 1px solid black; background: white !important; border-radius: 0; height: auto; padding: 2px; }
+            .seat-map td.is-empty { visibility: hidden; }
+            .teacher-desk { border: 2px solid black; background: white !important; border-radius: 0; margin: 5px auto; padding: 5px; height: 30px; flex-shrink: 0; }
+        }
+    </style>
+    <style>
+        @media print {
+            @page { size: {{ paper_size }} {{ orientation }}; margin: 8mm; }
+        }
+    </style>
+</head>
+<body>
+
+{# --- 座席表描画用マクロ --- #}
+{% macro render_table(rows, view_mode) %}
+    {% if view_mode == 'front' %}<div class="teacher-desk">教卓</div>{% endif %}
+    <table class="seat-map">
+        {% set display_rows = rows|reverse if view_mode == 'back' else rows %}
+        {% for row in display_rows %}
+        <tr>
+            {% for seat in row %}
+                <td class="{{ 'is-empty' if not seat.data else '' }}" 
+                    data-num="{{ seat.s_num }}" 
+                    data-idx="{{ seat.idx }}"
+                    data-view="{{ view_mode }}"
+                    draggable="{{ 'true' if seat.data and view_mode == 'front' else 'false' }}"
+                    onclick="handleSeatClick(this)"
+                    ondragstart="handleDragStart(event)" ondragover="handleDragOver(event)"
+                    ondragleave="this.classList.remove('drop-hover')" ondrop="handleDrop(event)">
+                    {% if seat.data|length >= 6 %}
+                        <span class="furigana">{{ seat.data[4] }} {{ seat.data[5] }}</span>
+                        <span class="name">{{ seat.data[2] }} {{ seat.data[3] }}</span>
+                        <span class="number">{{ seat.data[1] }}</span>
+                    {% else %}<span style="font-size:0.7rem; color:#ccc;">( {{ seat.s_num }} )</span>{% endif %}
+                </td>
+            {% endfor %}
+        </tr>
+        {% endfor %}
+    </table>
+    {% if view_mode == 'back' %}<div class="teacher-desk">教卓</div>{% endif %}
+{% endmacro %}
+
+<div class="no-print">
+    <h1>🏫 座席管理システムPro</h1>
+    <form id="mainForm" method="POST" enctype="multipart/form-data">
+        <input type="hidden" name="current_data_json" value='{{ current_data_json }}'>
+        <input type="hidden" name="keep_data_json" value='{{ keep_data_json }}'>
+        <input type="hidden" name="swap_from" id="swap_from"><input type="hidden" name="swap_to" id="swap_to">
+        <input type="hidden" name="target_idx" id="target_idx"><input type="hidden" name="slot_num" id="slot_num"><input type="hidden" name="keep_idx" id="keep_idx">
+        
+        <div class="setting-group">
+            <div><span class="label">CSV:</span> <input type="file" name="file" accept=".csv" onchange="this.form.submit()"></div>
+            <div><span class="label">縦×横:</span> 
+                <input type="number" name="rows_count" value="{{ rows_count }}" style="width:35px"> × 
+                <input type="number" name="cols" value="{{ cols }}" style="width:35px">
+            </div>
+            <div><span class="label">用紙:</span>
+                <select name="paper_size">
+                    <option value="A4" {{ 'selected' if paper_size == 'A4' }}>A4</option>
+                    <option value="A3" {{ 'selected' if paper_size == 'A3' }}>A3</option>
+                    <option value="B4" {{ 'selected' if paper_size == 'B4' }}>B4</option>
+                    <option value="B5" {{ 'selected' if paper_size == 'B5' }}>B5</option>
+                </select>
+                <select name="orientation">
+                    <option value="landscape" {{ 'selected' if orientation == 'landscape' }}>横</option>
+                    <option value="portrait" {{ 'selected' if orientation == 'portrait' }}>縦</option>
+                </select>
+            </div>
+        </div>
+        <div class="setting-group">
+            <div><span class="label">並び方:</span>
+                <select name="fill_order">
+                    <option value="horizontal" {{ 'selected' if fill_order == 'horizontal' }}>横へ</option>
+                    <option value="vertical" {{ 'selected' if fill_order == 'vertical' }}>縦へ</option>
+                </select>
+            </div>
+            <div><span class="label">開始位置:</span>
+                <select name="start_side">
+                    <option value="left" {{ 'selected' if start_side == 'left' }}>左から</option>
+                    <option value="right" {{ 'selected' if start_side == 'right' }}>右から</option>
+                </select>
+            </div>
+            <span class="label">空席:</span> <input type="text" id="empty_seats" name="empty_seats" value="{{ empty_seats }}" readonly style="background:#eee; width:130px; font-size:0.8rem; border:1px solid #ccc;">
+            <button type="submit" name="action" value="update" class="btn btn-update">反映</button>
+            <button type="submit" name="action" value="random" class="btn btn-random" onclick="return confirm('シャッフルしますか？')">ランダム</button>
+            <button type="submit" name="action" value="reset" class="btn btn-reset">番号順</button>
+            <button type="submit" name="action" value="clear" class="btn btn-clear">全消去</button>
+            <a href="/download_template" class="btn" style="background:#546e7a;">雛形DL</a>
+            <button type="button" class="btn btn-print" onclick="window.print()">2枚印刷</button>
+        </div>
+    </form>
+</div>
+
+<div class="screen-view">
+    {{ render_table(rows, 'front') }}
+</div>
+
+<div class="print-only-container">
+    <div class="print-page">{{ render_table(rows, 'front') }}</div>
+    <div class="print-page">{{ render_table(rows, 'back') }}</div>
+</div>
+
+<div class="no-print keep-container" id="keepArea" ondragover="handleDragOver(event)" ondragleave="this.classList.remove('drop-hover')" ondrop="dropToKeep(event)">
+    <h3>📥 キープエリア</h3>
+    <div class="keep-list">
+        {% for k in keep_list %}
+        <div class="keep-item" draggable="true" data-kidx="{{ loop.index0 }}" ondragstart="handleKeepDragStart(event)">
+            <span class="furigana">{{ k[4] }} {{ k[5] }}</span>
+            <div class="name">{{ k[2] }} {{ k[3] }}</div>
+            <div class="number">{{ k[1] }}</div>
+        </div>
+        {% endfor %}
+    </div>
+</div>
+
+<script>
+let dS, dI, dSn;
+
+function handleSeatClick(element) {
+    if (element.dataset.view === 'front') {
+        toggleSeat(element.dataset.num);
+    }
+}
+
+function toggleSeat(n) {
+    const i = document.getElementById('empty_seats');
+    let s = i.value ? i.value.split(',').map(x => x.trim()) : [];
+    s.includes(n) ? s = s.filter(x => x !== n) : s.push(n);
+    i.value = s.filter(x => x !== "").sort((a,b) => parseInt(a)-parseInt(b)).join(', ');
+    submit('update');
+}
+
+function handleDragStart(e) { 
+    dS='seat'; 
+    dI=e.currentTarget.dataset.idx; 
+    dSn=e.currentTarget.dataset.num; 
+    e.dataTransfer.effectAllowed='move'; 
+}
+
+function handleKeepDragStart(e) { 
+    dS='keep'; 
+    dI=e.currentTarget.dataset.kidx; 
+    e.dataTransfer.effectAllowed='move'; 
+}
+
+function handleDragOver(e) { e.preventDefault(); e.currentTarget.classList.add('drop-hover'); }
+
+function handleDrop(e) {
+    e.preventDefault(); e.currentTarget.classList.remove('drop-hover');
+    if (dS === 'seat') {
+        document.getElementById('swap_from').value = dI;
+        document.getElementById('swap_to').value = e.currentTarget.dataset.idx;
+        submit('swap');
+    } else {
+        document.getElementById('keep_idx').value = dI;
+        document.getElementById('slot_num').value = e.currentTarget.dataset.num;
+        submit('from_keep');
+    }
+}
+
+function dropToKeep(e) {
+    e.preventDefault(); e.currentTarget.classList.remove('drop-hover');
+    if (dS === 'seat' && dI !== "-1") {
+        document.getElementById('target_idx').value = dI;
+        document.getElementById('slot_num').value = dSn;
+        submit('to_keep');
+    }
+}
+
+function submit(a) {
+    const f = document.getElementById('mainForm');
+    const i = document.createElement('input'); i.type = 'hidden'; i.name = 'action'; i.value = a;
+    f.appendChild(i); f.submit();
+}
+</script>
+</body>
+</html>
